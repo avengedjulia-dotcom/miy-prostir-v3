@@ -1,0 +1,76 @@
+// Мій простір — офлайн-ресурси застосунку
+const SCOPE = self.registration.scope;
+const CACHE_PREFIX = 'mp-shell:' + SCOPE + ':';
+const CACHE = CACHE_PREFIX + '8-stage-one';
+const SHELL = new Set([
+  './', './index.html', './config.js', './vendor/supabase.js',
+  './src/stage-one.js', './src/stage-one.css', './manifest.webmanifest', './icon-192.png', './icon-512.png',
+  './icon-maskable-512.png', './apple-touch-icon.png',
+].map(path => new URL(path, SCOPE).href));
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll([...SHELL].map(url => new Request(url, {cache: 'reload'})));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  url.search = '';
+  url.hash = '';
+  const isEntry = request.mode === 'navigate' &&
+    (url.href === SCOPE || url.href === new URL('index.html', SCOPE).href);
+  const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+  if (!isEntry && !SHELL.has(request.url) && !isFont) return;
+
+  const networkFirst = isEntry || url.href === new URL('config.js', SCOPE).href;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const key = isEntry ? url.href : request;
+    const cached = await cache.match(key);
+    if (cached && !networkFirst) return cached;
+
+    let response;
+    try {
+      response = await fetch(request, networkFirst ? {cache: 'no-cache'} : undefined);
+    } catch (error) {
+      if (cached) return cached;
+      throw error;
+    }
+    if (response.ok || response.type === 'opaque') {
+      // Запит із кодом запрошення не повинен потрапляти в кеш.
+      if (!isEntry || request.url === url.href) {
+        try {
+          await cache.put(key, response.clone());
+        } catch (error) {
+          console.warn('Could not cache application resource', error);
+        }
+      }
+      return response;
+    }
+    return cached || response;
+  })());
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
+    const app = windows.find(client => client.url.startsWith(SCOPE));
+    if (app) await app.focus();
+    else await self.clients.openWindow(SCOPE);
+  })());
+});
